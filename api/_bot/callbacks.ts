@@ -45,6 +45,45 @@ import {
   ReportPeriod,
 } from "./reports";
 
+async function fetchMijozQarz(
+  mijozId: string | null | undefined,
+  valyuta: string,
+  fallback: number
+): Promise<number> {
+  if (!mijozId) return fallback;
+  try {
+    const { data: row } = await getSupabase()
+      .from("mijozlar")
+      .select("qarz_uzs, qarz_usd")
+      .eq("id", mijozId)
+      .maybeSingle();
+    if (row) {
+      return Number(valyuta === "USD" ? row.qarz_usd : row.qarz_uzs) || 0;
+    }
+  } catch (e) {
+    console.error("Mijoz qarzini bazadan o'qishda xato:", e);
+  }
+  return fallback;
+}
+
+async function refreshSelectedMijoz(p: any): Promise<void> {
+  const mijozId = p?.selectedMijoz?.id;
+  if (!mijozId) return;
+  try {
+    const { data: row } = await getSupabase()
+      .from("mijozlar")
+      .select("qarz_uzs, qarz_usd")
+      .eq("id", mijozId)
+      .maybeSingle();
+    if (row) {
+      p.selectedMijoz.qarz_uzs = Number(row.qarz_uzs) || 0;
+      p.selectedMijoz.qarz_usd = Number(row.qarz_usd) || 0;
+    }
+  } catch (e) {
+    console.error("Mijoz qarzini yangilashda xato:", e);
+  }
+}
+
 export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
   const data = cq.data || "";
   const chatId = cq.message?.chat?.id;
@@ -156,6 +195,8 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       }
     }
 
+    await refreshSelectedMijoz(p);
+
     await getSupabase()
       .from("tranzaksiya_qoralama")
       .update({ malumot: p })
@@ -194,6 +235,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
     const p = draft.malumot;
     p.hisob_id = hId;
+    await refreshSelectedMijoz(p);
 
     await getSupabase()
       .from("tranzaksiya_qoralama")
@@ -716,6 +758,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
     const p = draft.malumot;
     p.hisob_id = hId;
+    await refreshSelectedMijoz(p);
 
     await getSupabase()
       .from("tranzaksiya_qoralama")
@@ -948,16 +991,37 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
   // 1.8 TASDIQLASH BOSILGANDA (cf:draftId)
   if (data.startsWith("cf:")) {
     const draftId = data.replace("cf:", "");
-    const { data: draft } = await supabase
-      .from("tranzaksiya_qoralama")
-      .select("*")
-      .eq("id", draftId)
-      .single();
 
-    if (!draft) {
-      await tgPost("answerCallbackQuery", { callback_query_id: cq.id, text: "Bu amal muddati o'tgan yoki topilmadi." });
+    // Atomik qulflash (idempotency): dublikat bosish yoki webhook retry bo'lganda
+    // faqat bitta so'rov qoralamani oladi, qolganlari darhol to'xtatiladi.
+    const { data: claimedRows, error: claimErr } = await getSupabase()
+      .from("tranzaksiya_qoralama")
+      .delete()
+      .eq("id", draftId)
+      .select("*");
+
+    const draft = Array.isArray(claimedRows) && claimedRows.length > 0 ? claimedRows[0] : null;
+
+    if (claimErr || !draft || !draft.malumot) {
+      await tgPost("answerCallbackQuery", {
+        callback_query_id: cq.id,
+        text: "Bu amal allaqachon tasdiqlangan yoki muddati o'tgan.",
+      });
       return res.status(200).send("OK");
     }
+
+    // Agar hali qo'shimcha tanlov (hisob / yo'nalish) talab qilinsa, qoralamani qaytarib qo'yamiz
+    const restoreDraft = async () => {
+      try {
+        await getSupabase().from("tranzaksiya_qoralama").upsert({
+          id: draft.id,
+          malumot: draft.malumot,
+          yaratildi: draft.yaratildi || new Date().toISOString(),
+        });
+      } catch (e) {
+        console.error("Qoralamani qayta tiklashda xato:", e);
+      }
+    };
 
     const p = draft.malumot;
     let javobMatn = "";
@@ -966,6 +1030,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
     if (p.amal === "rasxod") {
       const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
       if (!p.hisob_id) {
+        await restoreDraft();
         const nextCard = buildRasxodCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1017,6 +1082,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       // Agar birorta xarajatda hisob belgilanmagan bo'lsa
       const unassignedIdx = xarajatlar.findIndex((it: any) => !it.hisob_id);
       if (unassignedIdx >= 0) {
+        await restoreDraft();
         const nextCard = buildMultiRasxodCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1076,6 +1142,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
 
       if (summa > 0 && !p.hisob_id) {
+        await restoreDraft();
         const nextCard = buildQarzTolovCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1090,6 +1157,11 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
       const tanlanganHisob = hisoblarDB?.find((h: any) => h.id === p.hisob_id);
       const tolovTuriNorm = normalizeTolovTuri(p.tolov_turi, tanlanganHisob?.turi);
+
+      const cachedEskiQarz = p.selectedMijoz
+        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
+        : 0;
+      const eskiQarz = mijozId ? await fetchMijozQarz(mijozId, valyuta, cachedEskiQarz) : cachedEskiQarz;
 
       const { error: tolovErr } = await getSupabase().rpc("fn_qarz_tolov_yaratish_v2", {
         p_mijoz_id: mijozId,
@@ -1115,10 +1187,9 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       }
 
       const hisobNom = tanlanganHisob?.nom || "Kassa";
-      const eskiQarz = p.selectedMijoz
-        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
-        : 0;
-      const yangiQarz = Math.max(0, eskiQarz - summa);
+      const yangiQarz = mijozId
+        ? await fetchMijozQarz(mijozId, valyuta, Math.max(0, eskiQarz - summa))
+        : Math.max(0, eskiQarz - summa);
 
       javobMatn = `✅ <b>QARZ TO'LOVI QABUL QILINDI</b>\n\n` +
         `👤 Mijoz: <b>${p.selectedMijoz?.nom || p.mijoz_nomi || "Noma'lum"}</b>\n` +
@@ -1143,6 +1214,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
 
       if (tolangan > 0 && !p.hisob_id) {
+        await restoreDraft();
         const nextCard = buildSavdoCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1166,8 +1238,15 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       const tanlanganHisob = hisoblarDB?.find((h: any) => h.id === p.hisob_id);
       const tolovTuriNorm = normalizeTolovTuri(p.tolov_turi, tanlanganHisob?.turi);
 
+      const mijozId = p.selectedMijoz?.id || null;
+      const cachedEskiQarz = p.selectedMijoz
+        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
+        : 0;
+      const eskiQarz =
+        qarz > 0 && mijozId ? await fetchMijozQarz(mijozId, valyuta, cachedEskiQarz) : cachedEskiQarz;
+
       const { data: savdoId, error: saveErr } = await getSupabase().rpc("fn_savdo_yaratish_v2", {
-        p_mijoz_id: p.selectedMijoz?.id || null,
+        p_mijoz_id: mijozId,
         p_valyuta: valyuta,
         p_tolangan: tolangan,
         p_tolov_turi: tolovTuriNorm,
@@ -1201,10 +1280,10 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       });
 
       const hisobNom = tanlanganHisob?.nom || "Kassa";
-      const eskiQarz = p.selectedMijoz
-        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
-        : 0;
-      const yangiQarz = eskiQarz + qarz;
+      const yangiQarz =
+        qarz > 0 && mijozId
+          ? await fetchMijozQarz(mijozId, valyuta, eskiQarz + qarz)
+          : eskiQarz + qarz;
 
       javobMatn = `✅ <b>SAVDO SAQLANDI VA DO'KONDAN AYIRILDI</b>\n\n` +
         `👤 Mijoz: <b>${p.selectedMijoz?.nom || "Chakana"}</b>\n` +
@@ -1238,6 +1317,11 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
         narx: Number(it.narx) || 0,
         summa: (Number(it.soni) || 1) * (Number(it.narx) || 0),
       }));
+
+      const cachedEskiQarz = p.selectedMijoz
+        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
+        : 0;
+      const eskiQarz = mijozId ? await fetchMijozQarz(mijozId, valyuta, cachedEskiQarz) : cachedEskiQarz;
 
       const { error: vozvratErr } = await getSupabase().rpc("fn_tovar_vozvrat_yaratish", {
         p_mijoz_id: mijozId,
@@ -1310,10 +1394,9 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
         }
       }
 
-      const eskiQarz = p.selectedMijoz
-        ? Number(valyuta === "USD" ? p.selectedMijoz.qarz_usd : p.selectedMijoz.qarz_uzs) || 0
-        : 0;
-      const yangiQarz = Math.max(0, eskiQarz - qarzdanAyirildi);
+      const yangiQarz = mijozId
+        ? await fetchMijozQarz(mijozId, valyuta, Math.max(0, eskiQarz - qarzdanAyirildi))
+        : Math.max(0, eskiQarz - qarzdanAyirildi);
 
       let tovarlarRoyxatiMatn = mappedQatorlar
         .map((it: any) => `  📦 <b>${it.tovar_nomi}</b>: <code>${it.soni} dona</code> × <code>${pul(it.narx)}</code> = <b>${pul(it.summa)} ${valyuta}</b>`)
@@ -1402,6 +1485,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
       if (otkazmaErr) {
         console.error("fn_pul_otkazish xatosi:", otkazmaErr);
+        await restoreDraft();
         await tgPost("answerCallbackQuery", { callback_query_id: cq.id, text: "Xatolik: " + otkazmaErr.message });
         return res.status(200).send("OK");
       }
@@ -1424,6 +1508,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
         .eq("faol", true);
 
       if (!p.hisob_id) {
+        await restoreDraft();
         const nextCard = buildBalansSozlashCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1508,6 +1593,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
       // Agar yo'nalish belgilanmagan bo'lsa
       if (!p.kassaTanlandi && !p.hisob_id && !p.bevosita_oylik && !p.kassasiz) {
+        await restoreDraft();
         const nextCard = buildTashqiQarzCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1611,6 +1697,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
       // Agar hisob belgilanmagan bo'lsa
       if (!p.hisob_id) {
+        await restoreDraft();
         const nextCard = buildBoshqaKirimCard(draftId, p, hisoblarDB || []);
         await tgPost("editMessageText", {
           chat_id: chatId,
@@ -1665,6 +1752,7 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
         if (bErr) {
           console.error("boshqa_kirimlar fallback xatosi:", bErr);
+          await restoreDraft();
           await tgPost("answerCallbackQuery", {
             callback_query_id: cq.id,
             text: `❌ Saqlashda xatolik: ${bErr.message}`,
@@ -1726,6 +1814,10 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
 
   // 1.9 BEKOR QILISH (cn:draftId)
   if (data.startsWith("cn:")) {
+    const draftId = data.replace("cn:", "");
+    if (draftId && draftId !== "opt") {
+      await getSupabase().from("tranzaksiya_qoralama").delete().eq("id", draftId);
+    }
     await tgPost("editMessageText", {
       chat_id: chatId,
       message_id: msgId,
@@ -1772,14 +1864,16 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
     const draftId = parts[2];
     const role = parts[3] || "sotuvchi";
 
-    const { data: draft } = await supabase
+    const { data: claimedRows } = await getSupabase()
       .from("tranzaksiya_qoralama")
-      .select("*")
+      .delete()
       .eq("id", draftId)
-      .maybeSingle();
+      .select("*");
+
+    const draft = Array.isArray(claimedRows) && claimedRows.length > 0 ? claimedRows[0] : null;
 
     if (!draft || !draft.malumot) {
-      await tgPost("answerCallbackQuery", { callback_query_id: cq.id, text: "So'rov muddati o'tgan yoki topilmadi." });
+      await tgPost("answerCallbackQuery", { callback_query_id: cq.id, text: "So'rov allaqachon ko'rib chiqilgan yoki muddati o'tgan." });
       return res.status(200).send("OK");
     }
 
@@ -1837,19 +1931,24 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
     const parts = data.split(":");
     const draftId = parts[2];
 
-    const { data: draft } = await supabase
+    const { data: claimedRows } = await getSupabase()
       .from("tranzaksiya_qoralama")
-      .select("*")
+      .delete()
       .eq("id", draftId)
-      .maybeSingle();
+      .select("*");
 
-    if (draft && draft.malumot) {
-      await tgPost("sendMessage", {
-        chat_id: draft.malumot.telegram_id,
-        text: `❌ <b>Kechirasiz, administrator ruxsat so'rovingizni rad etdi.</b>\n\nSavollar bo'lsa, do'kon ma'muriyati bilan bog'laning.`,
-        parse_mode: "HTML",
-      });
+    const draft = Array.isArray(claimedRows) && claimedRows.length > 0 ? claimedRows[0] : null;
+
+    if (!draft || !draft.malumot) {
+      await tgPost("answerCallbackQuery", { callback_query_id: cq.id, text: "So'rov allaqachon ko'rib chiqilgan yoki muddati o'tgan." });
+      return res.status(200).send("OK");
     }
+
+    await tgPost("sendMessage", {
+      chat_id: draft.malumot.telegram_id,
+      text: `❌ <b>Kechirasiz, administrator ruxsat so'rovingizni rad etdi.</b>\n\nSavollar bo'lsa, do'kon ma'muriyati bilan bog'laning.`,
+      parse_mode: "HTML",
+    });
 
     await tgPost("editMessageText", {
       chat_id: chatId,
