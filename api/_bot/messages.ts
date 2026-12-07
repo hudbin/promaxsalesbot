@@ -54,7 +54,7 @@ import {
   ReportType,
   ReportFormat,
 } from "./reports";
-import { geminiTahlil, geminiTabiiyJavob } from "./gemini";
+import { geminiTahlil, geminiTabiiyJavob, geminiSqlYarat } from "./gemini";
 
 export async function handleMessage(message: any, res: any): Promise<any> {
   const chatId = message.chat.id;
@@ -764,7 +764,7 @@ export async function handleMessage(message: any, res: any): Promise<any> {
       });
 
       try {
-        let cleanSql = (parsedData.sql || "")
+        let cleanSql = (await geminiSqlYarat(effectiveText))
           .replace(/```sql/gi, "")
           .replace(/```/g, "")
           .trim();
@@ -800,7 +800,7 @@ DIQQAT TIZIM QOIDALARI:
   * Sana filtri: (sana_vaqt AT TIME ZONE 'Asia/Tashkent')::date = 'YYYY-MM-DD'
 Iltimos, FAQAT to'g'rilangan toza SELECT SQL yozing (hech qanday izohsiz, markdown'siz):`;
 
-          const correctedSqlRaw = await geminiTabiiyJavob(fixPrompt);
+          const correctedSqlRaw = await geminiTabiiyJavob(fixPrompt, "medium");
           if (correctedSqlRaw) {
             let fixedSql = correctedSqlRaw.replace(/```(?:sql)?/gi, "").replace(/```/g, "").trim();
             while (fixedSql.endsWith(";")) fixedSql = fixedSql.slice(0, -1).trim();

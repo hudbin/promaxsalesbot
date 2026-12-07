@@ -3,8 +3,11 @@ import { GEMINI_API_KEY, GEMINI_MODEL, getSupabase } from "./config";
 // -----------------------------------------------------------------------------
 // GEMINI API GA SO'ROV YUBORISH (Yagona barqaror model va yagona pullik API kalit)
 // -----------------------------------------------------------------------------
+export type ThinkingLevel = "low" | "medium" | "high";
+
 export async function callGeminiRaw(
-  contents: any[]
+  contents: any[],
+  thinkingLevel: ThinkingLevel = "low"
 ): Promise<{ ok: boolean; text?: string; error?: string }> {
   if (!GEMINI_API_KEY) {
     return {
@@ -18,7 +21,8 @@ export async function callGeminiRaw(
     const resp = await fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ contents }),
+      // Ko'rsatilmasa model "medium" darajada o'ylaydi, thinking tokenlari esa chiqish narxida hisoblanadi
+      body: JSON.stringify({ contents, generationConfig: { thinkingConfig: { thinkingLevel } } }),
     });
 
     const data = await resp.json();
@@ -27,6 +31,9 @@ export async function callGeminiRaw(
       console.error(`[Gemini Xato] Model ${GEMINI_MODEL} (${resp.status}): ${errMsg}`);
       return { ok: false, error: errMsg };
     }
+
+    // Har bir chaqiruvning haqiqiy token sarfi (Vercel loglarida "[Gemini Sarf]" bo'yicha qidiriladi)
+    console.log(`[Gemini Sarf] ${thinkingLevel}:`, JSON.stringify(data?.usageMetadata || {}));
 
     const parts: any[] = data?.candidates?.[0]?.content?.parts || [];
     const textPart =
@@ -47,9 +54,10 @@ export async function callGeminiRaw(
 
 // JSON qaytaruvchi yordamchi
 export async function callGeminiJson(
-  contents: any[]
+  contents: any[],
+  thinkingLevel: ThinkingLevel = "low"
 ): Promise<{ ok: boolean; data?: any; error?: string }> {
-  const res = await callGeminiRaw(contents);
+  const res = await callGeminiRaw(contents, thinkingLevel);
   if (!res.ok || !res.text) {
     return { ok: false, error: res.error };
   }
@@ -69,30 +77,16 @@ export async function callGeminiJson(
 }
 
 // Gemini'dan tabiiy tilda javob olish (Text-to-Text)
-export async function geminiTabiiyJavob(prompt: string): Promise<string> {
-  const res = await callGeminiRaw([{ parts: [{ text: prompt }] }]);
+export async function geminiTabiiyJavob(prompt: string, thinkingLevel: ThinkingLevel = "low"): Promise<string> {
+  const res = await callGeminiRaw([{ parts: [{ text: prompt }] }], thinkingLevel);
   if (!res.ok || !res.text) {
     return "Kechirasiz, sun'iy intellekt tahlil qilishda qiyinchilikka uchradi: " + (res.error || "");
   }
   return res.text;
 }
 
-// -----------------------------------------------------------------------------
-// GEMINI AI TAHLILCHISI (O'zbek tilidagi matn va audio xabarlar)
-// -----------------------------------------------------------------------------
-export async function geminiTahlil(
-  matn: string,
-  audioBase64?: string,
-  mimeType?: string,
-  chatId?: number
-): Promise<{ ok: boolean; data?: any; error?: string }> {
-  if (!GEMINI_API_KEY) {
-    return {
-      ok: false,
-      error: "Google Gemini API kaliti (GEMINI_API_KEY) kiritilmagan. Iltimos, Environment Variables ga qo'shing.",
-    };
-  }
-
+// Hisoblar, chiqim kategoriyalari va Toshkent vaqti (prompt uchun kontekst)
+async function bazaKontekst() {
   // Hisoblar va chiqim kategoriyalarini bazadan parallel olish (tezlik uchun)
   let hisoblarRoyxatiText = "Hisoblar topilmadi.";
   let mavjudKategoriyalarText = "Ovqatlanish, Taksi, Elektr, Ijara, Oylik, Xo'jalik, Shaxsiy";
@@ -134,6 +128,27 @@ export async function geminiTahlil(
   const haftaKunlari = ["Yakshanba", "Dushanba", "Seshanba", "Chorshanba", "Payshanba", "Juma", "Shanba"];
   const haftaKuni = haftaKunlari[nowTashkent.getDay()];
   const soatVaqt = nowTashkent.toTimeString().slice(0, 5);
+
+  return { hisoblarRoyxatiText, mavjudKategoriyalarText, bugunStr, kechaStr, haftaKuni, soatVaqt };
+}
+
+// -----------------------------------------------------------------------------
+// GEMINI AI TAHLILCHISI (O'zbek tilidagi matn va audio xabarlar)
+// -----------------------------------------------------------------------------
+export async function geminiTahlil(
+  matn: string,
+  audioBase64?: string,
+  mimeType?: string,
+  chatId?: number
+): Promise<{ ok: boolean; data?: any; error?: string }> {
+  if (!GEMINI_API_KEY) {
+    return {
+      ok: false,
+      error: "Google Gemini API kaliti (GEMINI_API_KEY) kiritilmagan. Iltimos, Environment Variables ga qo'shing.",
+    };
+  }
+
+  const { hisoblarRoyxatiText, mavjudKategoriyalarText, bugunStr, kechaStr, haftaKuni, soatVaqt } = await bazaKontekst();
 
   const prompt = `
 Siz ulgurji va chakana savdo (B2B) do'koni uchun buxgalter yordamchi AI hisoblanasiz.
@@ -346,14 +361,73 @@ JSON strukturasi "hisobotlar_menyu" amali uchun:
 JSON strukturasi "savol" amali uchun:
 {
   "amal": "savol",
-  "sql": "SELECT ... FROM ...",
-  "izoh": "Siz yaratgan so'rov nimani anglatishini qisqacha izohi",
+  "transkript": "Ovozli xabar bo'lsa so'zma-so'z o'zbekcha matni, matn bo'lsa foydalanuvchi matni",
+  "izoh": "Foydalanuvchi nimani bilmoqchi ekanining qisqacha izohi",
   "mijoz_nomi": "agar savol bitta mijoz haqida bo'lsa uning ismi, aks holda null",
   "pdf_soraldi": true | false,
   "excel_soraldi": true | false,
   "sana_boshlanish": "YYYY-MM-DD yoki null",
   "sana_tugash": "YYYY-MM-DD yoki null"
 }
+
+BAZADAGI MAVJUD CHIQIM (RASXOD) KATEGORIYALARI:
+[${mavjudKategoriyalarText}]
+
+CHIQIM (RASXOD) KATEGORIYASI QOIDALARI:
+1. Agar xarajat mavjud kategoriyalarga to'g'ri kelsa (yoki sinonimi bo'lsa, masalan: tushlik/obed -> "Ovqatlanish", yandex/yo'lkira -> "Taksi"), o'sha kategoriyani tanlang.
+2. Agar biror shaxs nomiga yoki shaxsiy ehtiyojga qilingan chiqim bo'lsa ("shaxsiyga yoziladi", "shaxsiy xarajat", "rahbarga shaxsiy") -> kategoriya: "Shaxsiy" deb tanlang.
+3. AGAR MAVJUD KATEGORIYALARGA MOS KELMASA:
+   HECH QACHON "Boshqa" DEB YOZMANG!
+   Buning o'rniga aniq 1-2 so'zli yangi o'zbekcha kategoriya yarating (masalan: "Reklama", "Kanselyariya", "Ta'mirlash", "Logistika", "Qadoqlash", "Kommunal", "Internet").
+
+BAZADAGI MAVJUD HISOBLAR RO'YXATI (Kassalar):
+${hisoblarRoyxatiText}
+
+O'TA MUHIM QOIDALAR (HISOBLAR / KASSA BO'YICHA):
+- Agar matnda pul QAYSI HISOBGA tushgani yoki QAYSI HISOBDAN chiqqani ANIQ aytilgan bo'lsa, mos hisobning UUID sini "hisob_id" ga yozing.
+- AGAR QAYSI HISOB EKANLIGI ANIQ AYTILMAGAN BO'LSA: "hisob_id": null deb qaytaring! Hech qachon taxminan hisob tanlamang.
+- Har qanday JSON javobingizda (ayniqsa ovozli xabarlarda) "transkript" maydoniga xabarning aniq matnini kiriting.
+`;
+
+  // Har bir xabar alohida va mustaqil tahlil qilinadi (avvalgi xabarlar tarixi aralashtirilmaydi)
+  const contents: any[] = [
+    { role: "user", parts: [{ text: prompt }] },
+    { role: "model", parts: [{ text: "Tushundim. Men FAQAT toza JSON formatida javob beraman. Qolgan narsalarni qo'shmayman." }] },
+  ];
+
+  const currentParts: any[] = [];
+  if (audioBase64) {
+    const cleanMimeType = (mimeType || "audio/ogg").split(";")[0].trim();
+    currentParts.push({
+      inlineData: {
+        mimeType: cleanMimeType,
+        data: audioBase64,
+      },
+    });
+    currentParts.push({
+      text: `Ushbu ovozli xabarni diqqat bilan tinglang, "transkript" maydoniga o'zbekcha matnini yozing va FAQAT toza JSON formatida javob bering.`,
+    });
+  } else if (matn) {
+    currentParts.push({
+      text: `Foydalanuvchi xabari: "${matn}"\n\nFAQAT toza JSON formatida javob bering.`,
+    });
+  }
+
+  contents.push({ role: "user", parts: currentParts });
+
+  return await callGeminiJson(contents);
+}
+
+// -----------------------------------------------------------------------------
+// SQL YARATISH (faqat "savol" uchun: katta SQL qo'llanmasi har xabarda yuborilmaydi)
+// -----------------------------------------------------------------------------
+export async function geminiSqlYarat(savol: string): Promise<string> {
+  if (!savol.trim()) throw new Error("Savol matni aniqlanmadi, iltimos qayta yuboring.");
+
+  const { hisoblarRoyxatiText, mavjudKategoriyalarText, bugunStr, kechaStr, haftaKuni } = await bazaKontekst();
+
+  const prompt = `
+BUGUN: ${bugunStr} (${haftaKuni}), KECHA: ${kechaStr} (O'zbekiston / Toshkent vaqti UTC+5).
 
 Agar "savol" bo'lsa, siz PROMAX ulgurji do'koni rahbarining Bosh Buxgalteri va Shaxsiy Moliyaviy Tahlilchisi (Personal Financial Analyst) sifatida eng to'g'ri, moslashuvchan Postgres SQL (SELECT) yozishingiz SHART!
 
@@ -478,51 +552,19 @@ O'TA MUHIM SQL VA HISOBOT QOIDALARI:
      * "Kimlar bizdan qarzdor?" / "Biz bergan qarzlar" -> SELECT shaxs_nomi, biz_olishimiz_kerak, valyuta FROM view_tashqi_qarzlar_balans WHERE biz_olishimiz_kerak > 0
      * Bitta aniq tanish qoldig'i -> SELECT * FROM view_tashqi_qarzlar_balans WHERE shaxs_nomi_norm ILIKE '%akmal%'
 
-
 BAZADAGI MAVJUD CHIQIM (RASXOD) KATEGORIYALARI:
 [${mavjudKategoriyalarText}]
-
-CHIQIM (RASXOD) KATEGORIYASI QOIDALARI:
-1. Agar xarajat mavjud kategoriyalarga to'g'ri kelsa (yoki sinonimi bo'lsa, masalan: tushlik/obed -> "Ovqatlanish", yandex/yo'lkira -> "Taksi"), o'sha kategoriyani tanlang.
-2. Agar biror shaxs nomiga yoki shaxsiy ehtiyojga qilingan chiqim bo'lsa ("shaxsiyga yoziladi", "shaxsiy xarajat", "rahbarga shaxsiy") -> kategoriya: "Shaxsiy" deb tanlang.
-3. AGAR MAVJUD KATEGORIYALARGA MOS KELMASA:
-   HECH QACHON "Boshqa" DEB YOZMANG!
-   Buning o'rniga aniq 1-2 so'zli yangi o'zbekcha kategoriya yarating (masalan: "Reklama", "Kanselyariya", "Ta'mirlash", "Logistika", "Qadoqlash", "Kommunal", "Internet").
 
 BAZADAGI MAVJUD HISOBLAR RO'YXATI (Kassalar):
 ${hisoblarRoyxatiText}
 
-O'TA MUHIM QOIDALAR (HISOBLAR / KASSA BO'YICHA):
-- Agar matnda pul QAYSI HISOBGA tushgani yoki QAYSI HISOBDAN chiqqani ANIQ aytilgan bo'lsa, mos hisobning UUID sini "hisob_id" ga yozing.
-- AGAR QAYSI HISOB EKANLIGI ANIQ AYTILMAGAN BO'LSA: "hisob_id": null deb qaytaring! Hech qachon taxminan hisob tanlamang.
-- Har qanday JSON javobingizda (ayniqsa ovozli xabarlarda) "transkript" maydoniga xabarning aniq matnini kiriting.
+Foydalanuvchi savoli: "${savol}"
+
+FAQAT bitta toza SELECT SQL so'rovini yozing (izohsiz, markdown'siz).
 `;
 
-  // Har bir xabar alohida va mustaqil tahlil qilinadi (avvalgi xabarlar tarixi aralashtirilmaydi)
-  const contents: any[] = [
-    { role: "user", parts: [{ text: prompt }] },
-    { role: "model", parts: [{ text: "Tushundim. Men FAQAT toza JSON formatida javob beraman. Qolgan narsalarni qo'shmayman." }] },
-  ];
-
-  const currentParts: any[] = [];
-  if (audioBase64) {
-    const cleanMimeType = (mimeType || "audio/ogg").split(";")[0].trim();
-    currentParts.push({
-      inlineData: {
-        mimeType: cleanMimeType,
-        data: audioBase64,
-      },
-    });
-    currentParts.push({
-      text: `Ushbu ovozli xabarni diqqat bilan tinglang, "transkript" maydoniga o'zbekcha matnini yozing va FAQAT toza JSON formatida javob bering.`,
-    });
-  } else if (matn) {
-    currentParts.push({
-      text: `Foydalanuvchi xabari: "${matn}"\n\nFAQAT toza JSON formatida javob bering.`,
-    });
-  }
-
-  contents.push({ role: "user", parts: currentParts });
-
-  return await callGeminiJson(contents);
+  // SQL aniqligi muhim va savollar kam bo'ladi, shuning uchun "medium"
+  const res = await callGeminiRaw([{ role: "user", parts: [{ text: prompt }] }], "medium");
+  if (!res.ok || !res.text) throw new Error(res.error || "SQL yaratib bo'lmadi.");
+  return res.text;
 }
