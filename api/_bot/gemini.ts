@@ -163,8 +163,8 @@ BUGUNGI REAL KALENDAR SANASI VA VAQTI (O'zbekiston / Toshkent vaqti UTC+5):
 Xabardan tranzaksiyani aniqlab, FAQAT toza JSON formatida javob bering. Hech qanday markdown (\`\`\`json) yoki ortiqcha so'z qo'shmang!
 
 Quyidagi 18 ta amal turidan birini aniqlang:
-1. "savdo": Mahsulot sotildi yoki mijozga tovar berildi.
-2. "tovar_vozvrat": Mijoz tovar qaytardi / vozvrat qildi yoki kam berilgan tovar sabab qarzini kamaytirish/korrektirovka so'ralganda (masalan: "Akrom aka 50 ta Hudi vozvrat qildi", "Bobojon og'adan 20 ta 3008 qaytdi", "Ali 10 ta tovar kam berilgan ekan qarzidan ayirib qo'y", "Vali 10 ta mahsulot qaytardi qarzidan ayirilsin").
+1. "savdo": Mahsulot sotildi yoki mijozga tovar berildi. DIQQAT: xabarda "vozvrat", "возврат", "qaytardi", "qaytdi" so'zlari bo'lsa (hatto "16x100 000" kabi miqdor x narx ko'rinishida yozilgan bo'lsa ham) bu SAVDO EMAS, "tovar_vozvrat" hisoblanadi!
+2. "tovar_vozvrat": Mijoz tovar qaytardi / vozvrat qildi (masalan: "Mumin aka Namangan Vozvrat 16x100 000 kardigan 0703 model" - bu vozvrat!) yoki kam berilgan tovar sabab qarzini kamaytirish/korrektirovka so'ralganda (masalan: "Akrom aka 50 ta Hudi vozvrat qildi", "Bobojon og'adan 20 ta 3008 qaytdi", "Ali 10 ta tovar kam berilgan ekan qarzidan ayirib qo'y", "Vali 10 ta mahsulot qaytardi qarzidan ayirilsin").
 3. "rasxod": Yagona xarajat qilindi (masalan: "Obedga 60 ming ketdi").
 4. "kop_rasxod": Bitta so'rovda BIR NECHTA xarajat aytilganda (masalan: "Obedga 50 ming, taksiga 30 ming, internetga 100 ming" yoki "Kassadan obedga 50 ming, plastikdan internetga 100 ming").
 5. "boshqa_kirim": Do'kon kassasi yoki hisob raqamiga tovar sotilmasdan va qarz olinmasdan boshqa xizmatlar, beg'araz yoki boshqa manbalardan pul tushganda (masalan: "Tanishimdan 10 mln hisob raqamga tushdi", "Xizmat ko'rsatish uchun 500 ming tushdi", "Kartaga xizmat haqqi 2 mln tushdi", "Hisob raqamga beg'araz 5 mln kirim bo'ldi", "Konsultatsiya xizmati uchun 300 ming naqd tushdi").

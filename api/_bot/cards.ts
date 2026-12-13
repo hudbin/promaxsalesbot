@@ -358,6 +358,24 @@ export function buildVozvratCard(draftId: string, p: any): { text: string; keybo
     return { text, keyboard: { inline_keyboard: buttons } };
   }
 
+  const ambIndex = (p.qatorlar || []).findIndex((it: any) => it.status === "ambiguous");
+  if (ambIndex >= 0) {
+    const it = p.qatorlar[ambIndex];
+    const text = `📦 <b>VOZVRAT: MAHSULOT MODELINI TANLANG (${ambIndex + 1}/${p.qatorlar.length})</b>\n\n` +
+      `👤 <b>Mijoz:</b> <b>${p.selectedMijoz?.nom || p.mijoz_nomi || "Chakana"}</b>\n` +
+      `Siz aytgan <i>"${it.nom}"</i> (${it.soni} dona × ${pul(it.narx)}) bo'yicha quyidagi modellar mavjud:`;
+    const buttons: any[] = (it.candidates || []).map((c: any) => [
+      { text: `🏷 ${c.nom} (Do'konda: ${c.qoldiq} ${c.birlik || "dona"})`, callback_data: `pk:t:${draftId}:${ambIndex}:${c.id}` },
+    ]);
+    buttons.push([
+      { text: `✍️ O'z nomi bilan qoldirish ("${it.nom}")`, callback_data: `pk:t:${draftId}:${ambIndex}:free` },
+    ]);
+    buttons.push([
+      { text: `❌ Bekor qilish`, callback_data: `cn:${draftId}` },
+    ]);
+    return { text, keyboard: { inline_keyboard: buttons } };
+  }
+
   const valyuta = p.valyuta || "UZS";
   const jami = (p.qatorlar || []).reduce(
     (sum: number, it: any) => sum + (Number(it.soni) || 0) * (Number(it.narx) || 0),

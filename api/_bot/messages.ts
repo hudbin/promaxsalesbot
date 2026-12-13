@@ -972,6 +972,21 @@ MUHIM QOIDALAR:
       parsedData.tolov_turi = normalizeTolovTuri(parsedData.tolov_turi);
       const draftId = Math.random().toString(36).substring(2, 10);
 
+      // Xavfsiz avto-tuzatish: foydalanuvchi matnida "vozvrat" (yoki tovar bilan "qaytardi/qaytdi") bo'lsa -> "tovar_vozvrat".
+      // DIQQAT: "qarz_tolov" (masalan: "Ali 5 mln qarzini qaytardi") faqat aniq "vozvrat" so'zi yoki mahsulot qatorlari bo'lsagina vozvratga o'tadi.
+      const hasVozvratWord =
+        /(^|[^\p{L}])(vozvrat\p{L}*|vazvrat\p{L}*|vozrat\p{L}*|vazrat\p{L}*|возврат\p{L}*|вазврат\p{L}*|возрат\p{L}*)([^\p{L}]|$)/iu.test(effectiveText);
+      const hasQaytarishWord =
+        /(^|[^\p{L}])(qaytardi|qaytdi|qaytarildi|qaytarib\s+berdi)([^\p{L}]|$)/iu.test(effectiveText);
+      const hasProductLines = Array.isArray(parsedData.qatorlar) && parsedData.qatorlar.length > 0;
+
+      if (
+        (parsedData.amal === "savdo" && (hasVozvratWord || hasQaytarishWord)) ||
+        (parsedData.amal === "qarz_tolov" && (hasVozvratWord || (hasQaytarishWord && hasProductLines)))
+      ) {
+        parsedData.amal = "tovar_vozvrat";
+      }
+
       // Agar amal "rasxod" bo'lib, lekin ichida bir nechta xarajat qaytgan bo'lsa -> "kop_rasxod" ga o'tkazish
       if (parsedData.amal === "rasxod") {
         if (Array.isArray(parsedData.xarajatlar) && parsedData.xarajatlar.length > 1) {

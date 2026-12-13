@@ -9,6 +9,7 @@ import {
 } from "./config";
 import {
   buildSavdoCard,
+  buildVozvratCard,
   buildRasxodCard,
   buildMultiRasxodCard,
   buildQarzTolovCard,
@@ -141,8 +142,13 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       .update({ malumot: p })
       .eq("id", draftId);
 
-    const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
-    const nextCard = buildSavdoCard(draftId, p, hisoblarDB || []);
+    let nextCard;
+    if (p.amal === "tovar_vozvrat") {
+      nextCard = buildVozvratCard(draftId, p);
+    } else {
+      const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
+      nextCard = buildSavdoCard(draftId, p, hisoblarDB || []);
+    }
     await tgPost("editMessageText", {
       chat_id: chatId,
       message_id: msgId,
@@ -202,8 +208,13 @@ export async function handleCallbackQuery(cq: any, res: any): Promise<any> {
       .update({ malumot: p })
       .eq("id", draftId);
 
-    const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
-    const nextCard = buildSavdoCard(draftId, p, hisoblarDB || []);
+    let nextCard;
+    if (p.amal === "tovar_vozvrat") {
+      nextCard = buildVozvratCard(draftId, p);
+    } else {
+      const { data: hisoblarDB } = await getSupabase().from("hisoblar").select("id, nom, turi, valyuta").eq("faol", true);
+      nextCard = buildSavdoCard(draftId, p, hisoblarDB || []);
+    }
     await tgPost("editMessageText", {
       chat_id: chatId,
       message_id: msgId,
